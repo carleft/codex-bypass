@@ -1,0 +1,149 @@
+# codex-bypass
+
+Keep the Codex desktop composer usable on a ChatGPT account whose usage window is exhausted, when model traffic is already routed to your own gateway.
+
+The desktop app gates sending on the account's rate-limit state before any request leaves the machine. If you route Codex through a local gateway (for example magpie), the model call would succeed, yet the UI disables the send button and shows an upgrade banner. This tool removes that client-side gate.
+
+It does not grant quota and it does not touch your account. It only stops the UI from blocking a send, so the request goes to whatever provider your Codex config points at.
+
+## Requirements
+
+- macOS
+- Node.js 20 or newer
+- Codex desktop app installed at `/Applications/ChatGPT.app`
+- Codex already configured to route through your gateway
+
+## Run
+
+```
+npx -y github:carleft/codex-bypass
+```
+
+or, if the repository is published to npm:
+
+```
+npx -y codex-bypass
+```
+
+Global install:
+
+```
+npm i -g github:carleft/codex-bypass
+codex-bypass
+```
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `codex-bypass` | Launch with the debug port if needed, start the watcher |
+| `codex-bypass status` | Show app, CDP and watcher state |
+| `codex-bypass logs -f` | Follow the watcher log |
+| `codex-bypass restart` | Restart the watcher only |
+| `codex-bypass stop` | Stop the watcher, leave the app running |
+| `codex-bypass quit` | Quit the app and stop the watcher |
+
+Useful environment variables: `CODEX_CDP_PORT` (default `9333`), `CODEX_APP` (path to the binary), `CODEX_BYPASS_LOG`.
+
+## How it works
+
+1. The launcher starts Codex with `--remote-debugging-port` when the port is not already open.
+2. It copies the watcher into `~/.codex/codex-bypass/` and starts it detached, so the npx cache can be cleared without breaking the running watcher.
+3. The watcher connects over CDP, attaches to every `app://` page, and rewrites the React Query cache entry `rate-limit-status` so the UI no longer reports the limit. It also replaces that query's fetch function and hides the upgrade banner.
+4. Reloads and app restarts are covered: the watcher reconnects, and a new-document script re-applies the patch on every navigation.
+
+Runtime state lives in `~/.codex/.codex-bypass-watch.pid` and `/tmp/codex-bypass-watch.log`.
+
+## Caveats
+
+- Start Codex through `codex-bypass`. The debug port only exists if the process starts with it, so launching from the Dock gives an instance the watcher cannot attach to. If the app is already running without the port, the launcher offers to restart it.
+- The bypass is UI level. If the gateway is down, the button is clickable but the request fails with a real error.
+- The CDP port listens on localhost only. Any local process can attach to it while the app runs.
+
+## Uninstall
+
+```
+codex-bypass quit
+npm rm -g codex-bypass   # if installed globally
+rm -rf ~/.codex/codex-bypass ~/.codex/.codex-bypass-watch.pid /tmp/codex-bypass-watch.log
+```
+
+## License
+
+MIT
+
+---
+
+# 中文说明
+
+当 ChatGPT 账号的用量窗口耗尽时，让 Codex 桌面端仍然可以发送消息。前提是你已经把 Codex 的模型流量指向自己的网关。
+
+桌面端会在请求发出之前，根据账号的额度状态禁用发送按钮并显示升级横幅。如果你通过本地网关（例如 magpie）路由，模型调用本身是通的，但界面先把发送拦住了。这个工具只移除客户端这层拦截。
+
+它不提供额度，也不改动你的账号，只是让界面不再阻止发送，请求会照常发到你配置的提供方。
+
+## 依赖
+
+- macOS
+- Node.js 20 及以上
+- 已安装 Codex 桌面端（`/Applications/ChatGPT.app`）
+- Codex 已配置好指向你的网关
+
+## 运行
+
+```
+npx -y github:carleft/codex-bypass
+```
+
+或发布到 npm 之后：
+
+```
+npx -y codex-bypass
+```
+
+全局安装：
+
+```
+npm i -g github:carleft/codex-bypass
+codex-bypass
+```
+
+## 命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `codex-bypass` | 需要时带调试端口启动，并启动 watcher |
+| `codex-bypass status` | 查看 app、CDP、watcher 状态 |
+| `codex-bypass logs -f` | 跟踪 watcher 日志 |
+| `codex-bypass restart` | 只重启 watcher |
+| `codex-bypass stop` | 停止 watcher，app 保持运行 |
+| `codex-bypass quit` | 退出 app 并停止 watcher |
+
+可用环境变量：`CODEX_CDP_PORT`（默认 `9333`）、`CODEX_APP`（可执行文件路径）、`CODEX_BYPASS_LOG`。
+
+## 原理
+
+1. 启动器在调试端口未打开时，带 `--remote-debugging-port` 启动 Codex。
+2. 启动器把 watcher 复制到 `~/.codex/codex-bypass/` 后在后台拉起，因此清空 npx 缓存不会影响正在运行的 watcher。
+3. watcher 通过 CDP 连接，附加到每个 `app://` 页面，改写 React Query 里 `rate-limit-status` 的缓存，让界面不再报告额度耗尽。同时替换该 query 的拉取函数并隐藏升级横幅。
+4. 页面重载和 app 重启都能覆盖：watcher 会重连，新文档脚本会在每次导航时重新打补丁。
+
+运行状态在 `~/.codex/.codex-bypass-watch.pid` 和 `/tmp/codex-bypass-watch.log`。
+
+## 注意
+
+- 请通过 `codex-bypass` 启动 Codex。调试端口只在进程启动时存在，从 Dock 图标启动的实例 watcher 连不上。如果 app 已经在跑且没有端口，启动器会提示并重启它。
+- 这是界面层绕过。网关不可用时按钮能点，但请求会返回真实错误。
+- CDP 端口只监听本机，但 app 运行期间本机任意进程都可以连上去。
+
+## 卸载
+
+```
+codex-bypass quit
+npm rm -g codex-bypass   # 如果做过全局安装
+rm -rf ~/.codex/codex-bypass ~/.codex/.codex-bypass-watch.pid /tmp/codex-bypass-watch.log
+```
+
+## 许可
+
+MIT

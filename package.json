@@ -1,0 +1,37 @@
+{
+  "name": "codex-bypass",
+  "version": "0.1.0",
+  "description": "Keep the Codex desktop composer usable on a quota-exhausted ChatGPT account when model traffic is routed to a local gateway.",
+  "type": "module",
+  "bin": {
+    "codex-bypass": "bin/codex-bypass.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "README.md",
+    "LICENSE"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "codex",
+    "chatgpt",
+    "electron",
+    "cdp",
+    "usage-limit"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/carleft/codex-bypass.git"
+  },
+  "homepage": "https://github.com/carleft/codex-bypass#readme",
+  "bugs": {
+    "url": "https://github.com/carleft/codex-bypass/issues"
+  }
+}

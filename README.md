@@ -78,7 +78,7 @@ It bumps `package.json` and `runtime-manifest.json`, commits, tags, pushes, and 
 
 ## Caveats
 
-- If `codex-bypass` is not found right after install, run `rehash` (zsh caches command locations) or open a new terminal. The binary is symlinked into `$(npm prefix -g)/bin`.
+- If the command is not found, confirm that `$(npm prefix -g)/bin` is on `PATH` (`which -a codex-bypass`); the install creates a symlink there. A freshly installed command executes without `rehash` in both zsh and bash. `rehash` only refreshes the shell's command cache used by tab completion, which is built at startup.
 - On the first run the runtime is copied from the installed package into `~/.codex/codex-bypass/`, so the version matches the package immediately and no download is needed.
 - Start Codex through `codex-bypass`. The debug port only exists if the process starts with it, so launching from the Dock gives an instance the watcher cannot attach to. If the app is already running without the port, the launcher offers to restart it.
 - The bypass is UI level. If the gateway is down, the button is clickable but the request fails with a real error.
@@ -178,7 +178,7 @@ npm run release -- minor "说明"      # 换 bump 类型或自定义说明
 
 ## 注意
 
-- 安装后马上提示找不到 `codex-bypass`，先执行 `rehash`（zsh 会缓存命令位置）或开一个新终端。命令软链在 `$(npm prefix -g)/bin`。
+- 如果提示找不到命令，先确认 `$(npm prefix -g)/bin` 在 `PATH` 里（`which -a codex-bypass`），安装会在这里建软链。新装的命令在 zsh 和 bash 里都能直接执行，不需要 `rehash`；`rehash` 只刷新补全用的命令缓存，那份缓存是 shell 启动时建立的。
 - 第一次运行时会把运行时从已安装的包里复制到 `~/.codex/codex-bypass/`，版本号立刻与包一致，不需要再下载。
 - 请通过 `codex-bypass` 启动 Codex。调试端口只在进程启动时存在，从 Dock 图标启动的实例 watcher 连不上。如果 app 已经在跑且没有端口，启动器会提示并重启它。
 - 这是界面层绕过。网关不可用时按钮能点，但请求会返回真实错误。

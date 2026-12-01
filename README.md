@@ -54,6 +54,28 @@ Useful environment variables: `CODEX_CDP_PORT` (default `9333`), `CODEX_APP` (pa
 
 Runtime state lives in `~/.codex/.codex-bypass-watch.pid` and `/tmp/codex-bypass-watch.log`.
 
+## Updating
+
+Every run checks the latest GitHub release and updates the runtime in `~/.codex/codex-bypass/` before starting. When a newer version exists, the watcher is stopped and restarted with the new code. If the check fails (offline, API rate limit), the current version keeps running.
+
+```
+codex-bypass --version          # show the installed runtime version
+CODEX_BYPASS_NO_UPDATE=1 codex-bypass   # skip the update check once
+```
+
+The bypass depends on Codex's internal React Query shape, so a Codex update can break it. When that happens this tool needs a matching release; the file that usually needs adjusting is `lib/inject.js`. The bootstrap itself rarely changes, which is why an old npx cache still pulls the newest runtime.
+
+## Releasing
+
+Maintenance is one command:
+
+```
+npm run release                      # patch bump, tag, push, create release
+npm run release -- minor "notes"     # other bump or custom notes
+```
+
+It bumps `package.json` and `runtime-manifest.json`, commits, tags, pushes, and creates the GitHub release. Running clients pick it up on their next start.
+
 ## Caveats
 
 - Start Codex through `codex-bypass`. The debug port only exists if the process starts with it, so launching from the Dock gives an instance the watcher cannot attach to. If the app is already running without the port, the launcher offers to restart it.
@@ -129,6 +151,28 @@ codex-bypass
 4. 页面重载和 app 重启都能覆盖：watcher 会重连，新文档脚本会在每次导航时重新打补丁。
 
 运行状态在 `~/.codex/.codex-bypass-watch.pid` 和 `/tmp/codex-bypass-watch.log`。
+
+## 更新
+
+每次运行都会先检查 GitHub 最新 release，把 `~/.codex/codex-bypass/` 里的运行时更新到最新，再执行命令。发现新版本时会停掉 watcher，并用新代码重新拉起。检查失败（离线、API 限流）时继续用当前版本。
+
+```
+codex-bypass --version          # 查看当前运行时版本
+CODEX_BYPASS_NO_UPDATE=1 codex-bypass   # 跳过本次更新检查
+```
+
+这个绕过依赖 Codex 内部的 React Query 结构，所以 Codex 升级后可能失效，需要配套发布新版；通常只需要改 `lib/inject.js`。引导脚本几乎不变，因此 npx 缓存了旧版也能拉到最新运行时。
+
+## 发布
+
+维护只需一条命令：
+
+```
+npm run release                      # patch 版本号、打 tag、推送、建 release
+npm run release -- minor "说明"      # 换 bump 类型或自定义说明
+```
+
+它会同时提升 `package.json` 和 `runtime-manifest.json` 的版本号，提交、打 tag、推送并创建 GitHub release。正在使用的客户端下次启动时自动升级。
 
 ## 注意
 

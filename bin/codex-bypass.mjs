@@ -1,173 +1,151 @@
 #!/usr/bin/env node
-// codex-bypass — one command:
-//   1) make sure the Codex desktop app runs with a CDP port
-//   2) make sure a detached watcher is alive to (re)inject the usage-limit bypass
+// bootstrap — deliberately small and stable. Its only job:
+//   1) make sure the runtime dir (~/.codex/codex-bypass) exists and is current
+//   2) self-update the runtime from the latest GitHub release (or main branch)
+//   3) exec the runtime CLI
 //
-// Run it via npx (see README) or a global install. The watcher is copied into
-// ~/.codex/codex-bypass/ so it keeps working even if the npx cache is evicted.
+// Because all real logic lives in the runtime, an npx-cached old bootstrap
+// still runs the newest code.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PKG = path.resolve(HERE, '..');
-
-const PORT = process.env.CODEX_CDP_PORT || '9333';
-const APP = process.env.CODEX_APP || '/Applications/ChatGPT.app/Contents/MacOS/ChatGPT';
+const REPO = process.env.CODEX_BYPASS_REPO || 'carleft/codex-bypass';
 const HOME = os.homedir();
 const RUNTIME = path.join(HOME, '.codex', 'codex-bypass');
 const PIDFILE = path.join(HOME, '.codex', '.codex-bypass-watch.pid');
 const LOG = process.env.CODEX_BYPASS_LOG || '/tmp/codex-bypass-watch.log';
-const APP_LOG = '/tmp/codex-bypass-app.log';
+const UA = 'codex-bypass';
+const NO_UPDATE = process.env.CODEX_BYPASS_NO_UPDATE === '1';
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const argv = process.argv.slice(2);
 
-function logFd(file) {
-  try { return fs.openSync(file, 'a'); } catch { return 'ignore'; }
+function note(msg) {
+  try { fs.appendFileSync(LOG, `${new Date().toISOString()} [bootstrap] ${msg}\n`); } catch {}
 }
 
-function syncRuntime() {
-  fs.mkdirSync(RUNTIME, { recursive: true });
-  for (const name of ['watch.mjs', 'inject.js']) {
-    const from = path.join(PKG, 'lib', name);
-    const to = path.join(RUNTIME, name);
-    const src = fs.readFileSync(from);
-    let same = false;
-    try { same = Buffer.compare(src, fs.readFileSync(to)) === 0; } catch {}
-    if (!same) fs.writeFileSync(to, src, { mode: 0o644 });
-  }
+function readVersion(dir) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8')).version || '0.0.0'; } catch { return '0.0.0'; }
 }
 
-async function cdpAlive() {
-  try {
-    const res = await fetch(`http://127.0.0.1:${PORT}/json/version`, { signal: AbortSignal.timeout(1500) });
-    return res.ok;
-  } catch { return false; }
-}
-
-function appRunning() {
-  return spawnSync('pgrep', ['-f', APP], { stdio: 'ignore' }).status === 0;
-}
-
-function watcherPid() {
-  try { return parseInt(fs.readFileSync(PIDFILE, 'utf8').trim(), 10) || 0; } catch { return 0; }
-}
-
-function pidAlive(pid) {
-  if (!pid) return false;
-  try { process.kill(pid, 0); return true; } catch { return false; }
-}
-
-function quitApp() {
-  spawnSync('osascript', ['-e', 'tell application "ChatGPT" to quit'], { stdio: 'ignore' });
-  for (let i = 0; i < 10 && appRunning(); i++) spawnSync('sleep', ['0.3']);
-  if (appRunning()) spawnSync('pkill', ['-f', APP], { stdio: 'ignore' });
-}
-
-async function launchApp() {
-  const fd = logFd(APP_LOG);
-  const child = spawn(APP, [`--remote-debugging-port=${PORT}`, '--remote-allow-origins=*'], {
-    detached: true,
-    stdio: ['ignore', fd, fd],
-  });
-  child.unref();
-  for (let i = 0; i < 60; i++) {
-    if (await cdpAlive()) return true;
-    await sleep(500);
-  }
-  return false;
-}
-
-async function ensureApp() {
-  if (await cdpAlive()) return true;
-  if (appRunning()) {
-    console.log('· Codex 正在运行但没有调试端口，重启以启用（当前窗口会重开）');
-    quitApp();
-    await sleep(500);
-  }
-  if (await launchApp()) return true;
-  console.error(`✗ 调试端口 ${PORT} 没打开，见 ${APP_LOG}`);
-  return false;
-}
-
-function ensureWatch() {
-  const pid = watcherPid();
-  if (pidAlive(pid)) return pid;
-  syncRuntime();
-  const fd = logFd(LOG);
-  const child = spawn(process.execPath, [path.join(RUNTIME, 'watch.mjs')], {
-    detached: true,
-    stdio: ['ignore', fd, fd],
-    env: { ...process.env, CODEX_CDP_PORT: PORT, CODEX_BYPASS_PID: PIDFILE, CODEX_BYPASS_LOG: LOG },
-  });
-  child.unref();
-  for (let i = 0; i < 10; i++) {
-    const p = watcherPid();
-    if (pidAlive(p)) return p;
-    spawnSync('sleep', ['0.1']);
+function cmp(a, b) {
+  const pa = String(a).split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d;
   }
   return 0;
 }
 
-function stopWatch() {
-  const pid = watcherPid();
-  if (!pidAlive(pid)) { console.log('watcher 未运行'); return; }
-  try { process.kill(pid); } catch {}
-  for (let i = 0; i < 20 && pidAlive(pid); i++) spawnSync('sleep', ['0.1']);
-  try { if (watcherPid() === pid) fs.unlinkSync(PIDFILE); } catch {}
-  console.log(`watcher stopped (pid ${pid})`);
+async function getJson(url, ms) {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': UA, Accept: 'application/vnd.github+json' },
+    signal: AbortSignal.timeout(ms),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`);
+  return res.json();
 }
 
-function tailLog(n) {
+// latest release tag, falling back to the manifest on main
+async function checkLatest() {
   try {
-    const lines = fs.readFileSync(LOG, 'utf8').trimEnd().split('\n');
-    return lines.slice(-n).join('\n');
-  } catch { return ''; }
+    const r = await getJson(`https://api.github.com/repos/${REPO}/releases/latest`, 4000);
+    if (r && r.tag_name) return { tag: r.tag_name, version: String(r.tag_name).replace(/^v/, '') };
+  } catch (e) { note(`release check failed: ${e.message}`); }
+  try {
+    const m = await getJson(`https://raw.githubusercontent.com/${REPO}/main/runtime-manifest.json`, 4000);
+    if (m && m.version) return { tag: 'main', version: String(m.version) };
+  } catch (e) { note(`main manifest check failed: ${e.message}`); }
+  return null;
 }
 
-function status() {
-  const app = appRunning() ? '运行中' : '未运行';
-  const watchPid = watcherPid();
-  const watch = pidAlive(watchPid) ? `运行中 (pid ${watchPid})` : '未运行';
-  console.log(`app:     ${app}`);
-  console.log(`cdp:     ${cdpAlive() ? `是 (:${PORT})` : '否'}`);
-  console.log(`watcher: ${watch}`);
-  const t = tailLog(5);
-  if (t) console.log('最近日志:\n' + t.split('\n').map((l) => '  ' + l).join('\n'));
-}
-
-const cmd = process.argv[2] || 'start';
-
-if (cmd === 'start') {
-  if (!(await ensureApp())) process.exit(1);
-  const pid = ensureWatch();
-  if (!pid) {
-    console.error(`✗ watcher 起不来，见 ${LOG}`);
-    process.exit(1);
+function killWatcherIfRunning() {
+  let pid = 0;
+  try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8').trim(), 10) || 0; } catch { return false; }
+  if (!pid) return false;
+  try { process.kill(pid, 0); } catch { return false; }
+  try { process.kill(pid); } catch { return false; }
+  for (let i = 0; i < 20; i++) {
+    try { process.kill(pid, 0); } catch { break; }
+    spawnSync('sleep', ['0.1']);
   }
-  console.log(`✓ codex 调试端口 :${PORT} 就绪，watcher 已在后台注入 (pid ${pid})`);
-  console.log('  关终端不影响；codex 重载/重启会自动补注入');
-} else if (cmd === 'status') {
-  status();
-} else if (cmd === 'stop') {
-  stopWatch();
-} else if (cmd === 'restart') {
-  stopWatch();
-  const pid = ensureWatch();
-  console.log(pid ? `watcher restarted (pid ${pid})` : `✗ 失败，见 ${LOG}`);
-} else if (cmd === 'quit') {
-  stopWatch();
-  quitApp();
-  console.log('app quit');
-} else if (cmd === 'logs') {
-  process.stdout.write(tailLog(40) + '\n');
-  if (process.argv[3] === '-f') {
-    spawn('tail', ['-n', '0', '-f', LOG], { stdio: 'inherit' });
-  }
-} else {
-  console.error('用法: codex-bypass [start|status|stop|restart|quit|logs [-f]]');
-  process.exit(2);
+  try { fs.unlinkSync(PIDFILE); } catch {}
+  return true;
 }
+
+async function download(ref, files, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const f of files) {
+    const res = await fetch(`https://raw.githubusercontent.com/${REPO}/${ref}/${f}`, {
+      headers: { 'User-Agent': UA },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${f}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    const out = path.join(dest, f);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, buf);
+    if (/\.m?js$/.test(f)) {
+      const chk = spawnSync(process.execPath, ['--check', out], { stdio: 'ignore' });
+      if (chk.status !== 0) throw new Error(`syntax check failed: ${f}`);
+    }
+  }
+}
+
+async function update(latest) {
+  const manifest = await getJson(`https://raw.githubusercontent.com/${REPO}/${latest.tag}/runtime-manifest.json`, 8000);
+  const files = (manifest && manifest.files) || [];
+  if (!files.includes('lib/cli.mjs')) throw new Error('manifest missing lib/cli.mjs');
+
+  const tmp = `${RUNTIME}.tmp-${process.pid}`;
+  fs.rmSync(tmp, { recursive: true, force: true });
+  try {
+    await download(latest.tag, files, tmp);
+    fs.writeFileSync(path.join(tmp, 'version.json'), JSON.stringify({
+      version: manifest.version || latest.version,
+      tag: latest.tag,
+      updatedAt: new Date().toISOString(),
+    }, null, 2));
+
+    const stopped = killWatcherIfRunning();
+    const bak = `${RUNTIME}.bak-${process.pid}`;
+    fs.rmSync(bak, { recursive: true, force: true });
+    if (fs.existsSync(RUNTIME)) fs.renameSync(RUNTIME, bak);
+    fs.renameSync(tmp, RUNTIME);
+    fs.rmSync(bak, { recursive: true, force: true });
+    return { version: manifest.version || latest.version, stopped };
+  } catch (e) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+fs.mkdirSync(RUNTIME, { recursive: true });
+
+if (!NO_UPDATE) {
+  const current = readVersion(RUNTIME);
+  const latest = await checkLatest();
+  if (latest && cmp(latest.version, current) > 0) {
+    process.stderr.write(`· 发现新版本 ${latest.version}（当前 ${current}），正在更新…\n`);
+    try {
+      const r = await update(latest);
+      note(`updated ${current} -> ${r.version} (${latest.tag})`);
+      process.stderr.write(`· 已更新到 ${r.version}${r.stopped ? '，watcher 已停止，将用新版本重启' : ''}\n`);
+    } catch (e) {
+      note(`update failed: ${e.message}`);
+      process.stderr.write(`· 更新失败，继续用 ${current}：${e.message}\n`);
+    }
+  }
+}
+
+const cli = path.join(RUNTIME, 'cli.mjs');
+if (!fs.existsSync(cli)) {
+  process.stderr.write('✗ 运行时缺失，请重新运行安装命令（npx）\n');
+  process.exit(1);
+}
+
+const r = spawnSync(process.execPath, [cli, ...argv], { stdio: 'inherit' });
+process.exit(r.status === null ? 1 : r.status);

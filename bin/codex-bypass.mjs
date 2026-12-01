@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const REPO = process.env.CODEX_BYPASS_REPO || 'carleft/codex-bypass';
 const HOME = os.homedir();
@@ -123,13 +124,42 @@ async function update(latest) {
   }
 }
 
+
+// Seed the runtime from the installed package so the first run is offline-safe
+// and already reports the package version instead of downloading the same files.
+function seedFromPackage() {
+  const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const srcLib = path.join(pkgRoot, 'lib');
+  if (!fs.existsSync(path.join(srcLib, 'cli.mjs'))) return false;
+  const dstLib = path.join(RUNTIME, 'lib');
+  fs.mkdirSync(dstLib, { recursive: true });
+  for (const f of ['cli.mjs', 'watch.mjs', 'inject.js']) {
+    const src = path.join(srcLib, f);
+    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dstLib, f));
+  }
+  let version = '';
+  try { version = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'runtime-manifest.json'), 'utf8')).version || ''; } catch {}
+  if (!version) { try { version = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8')).version || ''; } catch {} }
+  if (!version) version = '0.0.0';
+  fs.writeFileSync(path.join(RUNTIME, 'version.json'), JSON.stringify({
+    version,
+    tag: `v${version}`,
+    updatedAt: new Date().toISOString(),
+    source: 'package',
+  }, null, 2));
+  note(`seeded runtime from package ${version}`);
+  return true;
+}
+
 fs.mkdirSync(RUNTIME, { recursive: true });
+if (!fs.existsSync(path.join(RUNTIME, 'lib', 'cli.mjs'))) seedFromPackage();
 
 if (!NO_UPDATE) {
   const current = readVersion(RUNTIME);
   const latest = await checkLatest();
   if (latest && cmp(latest.version, current) > 0) {
-    process.stderr.write(`· 发现新版本 ${latest.version}（当前 ${current}），正在更新…\n`);
+    const msg = current === '0.0.0' ? `· 首次运行，正在下载运行时 ${latest.version}…` : `· 发现新版本 ${latest.version}（当前 ${current}），正在更新…`;
+    process.stderr.write(msg + '\n');
     try {
       const r = await update(latest);
       note(`updated ${current} -> ${r.version} (${latest.tag})`);

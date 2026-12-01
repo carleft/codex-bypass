@@ -133,7 +133,13 @@ if (!NO_UPDATE) {
     try {
       const r = await update(latest);
       note(`updated ${current} -> ${r.version} (${latest.tag})`);
-      process.stderr.write(`· 已更新到 ${r.version}${r.stopped ? '，watcher 已停止，将用新版本重启' : ''}\n`);
+      process.stderr.write(`· 已更新到 ${r.version}\n`);
+      if (r.stopped && !['stop', 'quit'].includes(argv[0] || 'start')) {
+        spawnSync(process.execPath, [path.join(RUNTIME, 'lib', 'cli.mjs'), 'restart'], {
+          stdio: 'ignore',
+          env: { ...process.env, CODEX_BYPASS_HOME: RUNTIME },
+        });
+      }
     } catch (e) {
       note(`update failed: ${e.message}`);
       process.stderr.write(`· 更新失败，继续用 ${current}：${e.message}\n`);

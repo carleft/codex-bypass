@@ -141,11 +141,14 @@ if (!NO_UPDATE) {
   }
 }
 
-const cli = path.join(RUNTIME, 'cli.mjs');
+const cli = path.join(RUNTIME, 'lib', 'cli.mjs');
 if (!fs.existsSync(cli)) {
   process.stderr.write('✗ 运行时缺失，请重新运行安装命令（npx）\n');
   process.exit(1);
 }
 
-const r = spawnSync(process.execPath, [cli, ...argv], { stdio: 'inherit' });
+const r = spawnSync(process.execPath, [cli, ...argv], {
+  stdio: 'inherit',
+  env: { ...process.env, CODEX_BYPASS_HOME: RUNTIME },
+});
 process.exit(r.status === null ? 1 : r.status);

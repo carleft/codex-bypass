@@ -9,7 +9,7 @@ It does not grant quota and it does not touch your account. It only stops the UI
 ## Requirements
 
 - macOS
-- Node.js 20 or newer
+- Node.js 22 or newer
 - Codex desktop app installed at `/Applications/ChatGPT.app`
 - Codex already configured to route through your gateway
 
@@ -109,7 +109,7 @@ MIT
 ## 依赖
 
 - macOS
-- Node.js 20 及以上
+- Node.js 22 及以上
 - 已安装 Codex 桌面端（`/Applications/ChatGPT.app`）
 - Codex 已配置好指向你的网关
 

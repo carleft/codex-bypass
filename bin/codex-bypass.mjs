@@ -105,7 +105,7 @@ async function update(latest) {
   try {
     await download(latest.tag, files, tmp);
     fs.writeFileSync(path.join(tmp, 'version.json'), JSON.stringify({
-      version: manifest.version || latest.version,
+      version: latest.version,
       tag: latest.tag,
       updatedAt: new Date().toISOString(),
     }, null, 2));
@@ -116,7 +116,7 @@ async function update(latest) {
     if (fs.existsSync(RUNTIME)) fs.renameSync(RUNTIME, bak);
     fs.renameSync(tmp, RUNTIME);
     fs.rmSync(bak, { recursive: true, force: true });
-    return { version: manifest.version || latest.version, stopped };
+    return { version: latest.version, stopped };
   } catch (e) {
     fs.rmSync(tmp, { recursive: true, force: true });
     throw e;

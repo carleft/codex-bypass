@@ -1,6 +1,6 @@
 {
   "name": "codex-bypass",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Keep the Codex desktop composer usable on a quota-exhausted ChatGPT account when model traffic is routed to a local gateway.",
   "type": "module",
   "bin": {

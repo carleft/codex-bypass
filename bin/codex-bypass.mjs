@@ -50,17 +50,24 @@ async function getJson(url, ms) {
   return res.json();
 }
 
-// latest release tag, falling back to the manifest on main
+// Compare the latest release and the manifest on main, take the higher one.
+// releases/latest can lag behind by a minute after a push; the raw manifest
+// is served from a different cache and covers that gap.
 async function checkLatest() {
-  try {
-    const r = await getJson(`https://api.github.com/repos/${REPO}/releases/latest`, 4000);
-    if (r && r.tag_name) return { tag: r.tag_name, version: String(r.tag_name).replace(/^v/, '') };
-  } catch (e) { note(`release check failed: ${e.message}`); }
-  try {
-    const m = await getJson(`https://raw.githubusercontent.com/${REPO}/main/runtime-manifest.json`, 4000);
-    if (m && m.version) return { tag: 'main', version: String(m.version) };
-  } catch (e) { note(`main manifest check failed: ${e.message}`); }
-  return null;
+  const candidates = await Promise.allSettled([
+    getJson(`https://api.github.com/repos/${REPO}/releases/latest`, 4000)
+      .then((r) => (r && r.tag_name ? { tag: r.tag_name, version: String(r.tag_name).replace(/^v/, '') } : null)),
+    getJson(`https://raw.githubusercontent.com/${REPO}/main/runtime-manifest.json`, 4000)
+      .then((m) => (m && m.version ? { tag: 'main', version: String(m.version) } : null)),
+  ]);
+  const ok = [];
+  for (const c of candidates) {
+    if (c.status === 'fulfilled' && c.value) ok.push(c.value);
+    else if (c.status === 'rejected') note(`version check failed: ${c.reason && c.reason.message}`);
+  }
+  if (!ok.length) return null;
+  ok.sort((a, b) => cmp(b.version, a.version));
+  return ok[0];
 }
 
 function killWatcherIfRunning() {

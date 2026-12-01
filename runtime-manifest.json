@@ -1,5 +1,5 @@
 {
-  "version": "0.2.5",
+  "version": "0.2.6",
   "files": [
     "lib/cli.mjs",
     "lib/watch.mjs",

@@ -5,7 +5,9 @@
 //   3) exec the runtime CLI
 //
 // Because all real logic lives in the runtime, an npx-cached old bootstrap
-// still runs the newest code.
+// still runs the newest code. Updates download to a sibling temp dir, are
+// validated, then swapped atomically; on any failure the previous runtime is
+// restored. A lock file prevents two concurrent updates.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,9 +19,12 @@ const REPO = process.env.CODEX_BYPASS_REPO || 'carleft/codex-bypass';
 const HOME = os.homedir();
 const RUNTIME = path.join(HOME, '.codex', 'codex-bypass');
 const PIDFILE = path.join(HOME, '.codex', '.codex-bypass-watch.pid');
+const UPDLOCK = path.join(HOME, '.codex', '.codex-bypass-update.lock');
 const LOG = process.env.CODEX_BYPASS_LOG || '/tmp/codex-bypass-watch.log';
 const UA = 'codex-bypass';
 const NO_UPDATE = process.env.CODEX_BYPASS_NO_UPDATE === '1';
+
+const REQUIRED = ['lib/cli.mjs', 'lib/watch.mjs', 'lib/inject.js'];
 
 const argv = process.argv.slice(2);
 
@@ -41,6 +46,38 @@ function cmp(a, b) {
   return 0;
 }
 
+function pidAlive(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+function acquireUpdateLock() {
+  for (let i = 0; i < 2; i++) {
+    try {
+      const fd = fs.openSync(UPDLOCK, 'wx');
+      fs.writeSync(fd, String(process.pid));
+      fs.closeSync(fd);
+      return true;
+    } catch (e) {
+      if (e.code !== 'EEXIST') return true;
+      let owner = 0;
+      try { owner = parseInt(fs.readFileSync(UPDLOCK, 'utf8').trim(), 10) || 0; } catch {}
+      if (owner && owner !== process.pid && pidAlive(owner)) {
+        note(`update skipped: lock held by ${owner}`);
+        return false;
+      }
+      try { fs.unlinkSync(UPDLOCK); } catch {}
+    }
+  }
+  return false;
+}
+
+function releaseUpdateLock() {
+  try {
+    if (fs.readFileSync(UPDLOCK, 'utf8').trim() === String(process.pid)) fs.unlinkSync(UPDLOCK);
+  } catch {}
+}
+
 async function getJson(url, ms) {
   const res = await fetch(url, {
     headers: { 'User-Agent': UA, Accept: 'application/vnd.github+json' },
@@ -51,8 +88,7 @@ async function getJson(url, ms) {
 }
 
 // Compare the latest release and the manifest on main, take the higher one.
-// releases/latest can lag behind by a minute after a push; the raw manifest
-// is served from a different cache and covers that gap.
+// releases/latest can lag behind after a push; the raw manifest covers the gap.
 async function checkLatest() {
   const candidates = await Promise.allSettled([
     getJson(`https://api.github.com/repos/${REPO}/releases/latest`, 4000)
@@ -73,15 +109,21 @@ async function checkLatest() {
 function killWatcherIfRunning() {
   let pid = 0;
   try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8').trim(), 10) || 0; } catch { return false; }
-  if (!pid) return false;
-  try { process.kill(pid, 0); } catch { return false; }
+  if (!pidAlive(pid)) return false;
   try { process.kill(pid); } catch { return false; }
-  for (let i = 0; i < 20; i++) {
-    try { process.kill(pid, 0); } catch { break; }
-    spawnSync('sleep', ['0.1']);
-  }
+  for (let i = 0; i < 20 && pidAlive(pid); i++) spawnSync('sleep', ['0.1']);
   try { fs.unlinkSync(PIDFILE); } catch {}
   return true;
+}
+
+function validManifest(manifest) {
+  const files = manifest && manifest.files;
+  if (!Array.isArray(files) || !files.length) return null;
+  for (const f of files) {
+    if (typeof f !== 'string' || f.startsWith('/') || f.includes('..') || !/^[A-Za-z0-9._/-]+$/.test(f)) return null;
+  }
+  if (!REQUIRED.every((r) => files.includes(r))) return null;
+  return files;
 }
 
 async function download(ref, files, dest) {
@@ -92,10 +134,9 @@ async function download(ref, files, dest) {
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status} for ${f}`);
-    const buf = Buffer.from(await res.arrayBuffer());
     const out = path.join(dest, f);
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, buf);
+    fs.writeFileSync(out, Buffer.from(await res.arrayBuffer()));
     if (/\.m?js$/.test(f)) {
       const chk = spawnSync(process.execPath, ['--check', out], { stdio: 'ignore' });
       if (chk.status !== 0) throw new Error(`syntax check failed: ${f}`);
@@ -103,12 +144,23 @@ async function download(ref, files, dest) {
   }
 }
 
+function verifyRuntime(dir, expectedVersion) {
+  const v = JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8'));
+  if (!v || !v.version) throw new Error('missing version.json');
+  if (cmp(v.version, expectedVersion) !== 0) throw new Error(`version mismatch ${v.version} != ${expectedVersion}`);
+  for (const f of ['lib/cli.mjs', 'lib/watch.mjs']) {
+    const chk = spawnSync(process.execPath, ['--check', path.join(dir, f)], { stdio: 'ignore' });
+    if (chk.status !== 0) throw new Error(`syntax check failed after swap: ${f}`);
+  }
+}
+
 async function update(latest) {
   const manifest = await getJson(`https://raw.githubusercontent.com/${REPO}/${latest.tag}/runtime-manifest.json`, 8000);
-  const files = (manifest && manifest.files) || [];
-  if (!files.includes('lib/cli.mjs')) throw new Error('manifest missing lib/cli.mjs');
+  const files = validManifest(manifest);
+  if (!files) throw new Error('invalid runtime manifest');
 
   const tmp = `${RUNTIME}.tmp-${process.pid}`;
+  const bak = `${RUNTIME}.bak-${process.pid}`;
   fs.rmSync(tmp, { recursive: true, force: true });
   try {
     await download(latest.tag, files, tmp);
@@ -117,12 +169,19 @@ async function update(latest) {
       tag: latest.tag,
       updatedAt: new Date().toISOString(),
     }, null, 2));
+    verifyRuntime(tmp, latest.version);
 
     const stopped = killWatcherIfRunning();
-    const bak = `${RUNTIME}.bak-${process.pid}`;
     fs.rmSync(bak, { recursive: true, force: true });
     if (fs.existsSync(RUNTIME)) fs.renameSync(RUNTIME, bak);
-    fs.renameSync(tmp, RUNTIME);
+    try {
+      fs.renameSync(tmp, RUNTIME);
+      verifyRuntime(RUNTIME, latest.version);
+    } catch (e) {
+      fs.rmSync(RUNTIME, { recursive: true, force: true });
+      if (fs.existsSync(bak)) fs.renameSync(bak, RUNTIME);
+      throw new Error(`swap failed, rolled back: ${e.message}`);
+    }
     fs.rmSync(bak, { recursive: true, force: true });
     return { version: latest.version, stopped };
   } catch (e) {
@@ -131,9 +190,8 @@ async function update(latest) {
   }
 }
 
-
-// Seed the runtime from the installed package so the first run is offline-safe
-// and already reports the package version instead of downloading the same files.
+// Seed from the installed package so the first run is offline-safe and reports
+// the package version instead of downloading the same files.
 function seedFromPackage() {
   const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const srcLib = path.join(pkgRoot, 'lib');
@@ -165,21 +223,29 @@ if (!NO_UPDATE) {
   const current = readVersion(RUNTIME);
   const latest = await checkLatest();
   if (latest && cmp(latest.version, current) > 0) {
-    const msg = current === '0.0.0' ? `· 首次运行，正在下载运行时 ${latest.version}…` : `· 发现新版本 ${latest.version}（当前 ${current}），正在更新…`;
-    process.stderr.write(msg + '\n');
-    try {
-      const r = await update(latest);
-      note(`updated ${current} -> ${r.version} (${latest.tag})`);
-      process.stderr.write(`· 已更新到 ${r.version}\n`);
-      if (r.stopped && !['stop', 'quit'].includes(argv[0] || 'start')) {
-        spawnSync(process.execPath, [path.join(RUNTIME, 'lib', 'cli.mjs'), 'restart'], {
-          stdio: 'ignore',
-          env: { ...process.env, CODEX_BYPASS_HOME: RUNTIME },
-        });
+    if (!acquireUpdateLock()) {
+      process.stderr.write('· 另一个更新正在进行，跳过本次更新\n');
+    } else {
+      try {
+        const msg = current === '0.0.0'
+          ? `· 首次运行，正在下载运行时 ${latest.version}…`
+          : `· 发现新版本 ${latest.version}（当前 ${current}），正在更新…`;
+        process.stderr.write(msg + '\n');
+        const r = await update(latest);
+        note(`updated ${current} -> ${r.version} (${latest.tag})`);
+        process.stderr.write(`· 已更新到 ${r.version}\n`);
+        if (r.stopped && !['stop', 'quit'].includes(argv[0] || 'start')) {
+          spawnSync(process.execPath, [path.join(RUNTIME, 'lib', 'cli.mjs'), 'restart'], {
+            stdio: 'ignore',
+            env: { ...process.env, CODEX_BYPASS_HOME: RUNTIME },
+          });
+        }
+      } catch (e) {
+        note(`update failed: ${e.message}`);
+        process.stderr.write(`· 更新失败，继续用 ${current}：${e.message}\n`);
+      } finally {
+        releaseUpdateLock();
       }
-    } catch (e) {
-      note(`update failed: ${e.message}`);
-      process.stderr.write(`· 更新失败，继续用 ${current}：${e.message}\n`);
     }
   }
 }

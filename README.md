@@ -43,20 +43,21 @@ codex-bypass
 | `codex-bypass stop` | Stop the watcher, leave the app running |
 | `codex-bypass quit` | Quit the app and stop the watcher |
 
-Useful environment variables: `CODEX_CDP_PORT` (default `9333`), `CODEX_APP` (path to the binary), `CODEX_BYPASS_LOG`.
+Useful environment variables: `CODEX_CDP_PORT` (default `9333`), `CODEX_APP` (path to the binary), `CODEX_BYPASS_LOG`, `CODEX_BYPASS_NO_UPDATE=1`, `CODEX_DISCOVERY_MS` (default `5000`), `CODEX_INJECT_TIMEOUT_MS` (default `90000`), `CODEX_RETRY_BASE_MS` / `CODEX_RETRY_MAX_MS`, `CODEX_BYPASS_FALLBACK_MS` (page-side fallback, default `10000`), `CODEX_PAGE_PATH` (default `/index.html`).
 
 ## How it works
 
 1. The launcher starts Codex with `--remote-debugging-port` when the port is not already open.
 2. It copies the watcher into `~/.codex/codex-bypass/` and starts it detached, so the npx cache can be cleared without breaking the running watcher.
-3. The watcher connects over CDP, attaches to every `app://` page, and rewrites the React Query cache entry `rate-limit-status` so the UI no longer reports the limit. It also replaces that query's fetch function and hides the upgrade banner.
-4. Reloads and app restarts are covered: the watcher reconnects, and a new-document script re-applies the patch on every navigation.
+3. The watcher connects over CDP and attaches to the main `app://-/index.html` page. Each page session moves through explicit states: `attached -> waiting -> patched`, or `failed` after the timeout. A session is only reported `patched` after the target query exists and verifies healthy.
+4. The page script also arms itself at document start. If React Query data is not ready yet (for example it is only fetched after the first interaction), it installs the patch as soon as the query appears and reports that over a console marker, so the watcher does not need to poll page state.
+5. Reloads and app restarts are covered: reloads re-run the payload on the new document, and the watcher reconnects and re-attaches after a restart. Target discovery runs every 5 seconds as a fallback for pages that appear after the watcher connected.
 
 Runtime state lives in `~/.codex/.codex-bypass-watch.pid` and `/tmp/codex-bypass-watch.log`.
 
 ## Updating
 
-Every run checks the latest GitHub release and updates the runtime in `~/.codex/codex-bypass/` before starting. When a newer version exists, the watcher is stopped and restarted with the new code. If the check fails (offline, API rate limit), the current version keeps running.
+Every run checks the latest GitHub release and updates the runtime in `~/.codex/codex-bypass/` before starting. Updates download to a sibling temp directory, validate the manifest, file list and syntax, then swap atomically. If anything fails, the previous runtime is restored and keeps running. A lock file prevents two concurrent updates. When a newer version exists, the watcher is stopped and restarted with the new code. If the check fails (offline, API rate limit), the current version keeps running.
 
 ```
 codex-bypass --version          # show the installed runtime version
@@ -143,20 +144,21 @@ codex-bypass
 | `codex-bypass stop` | 停止 watcher，app 保持运行 |
 | `codex-bypass quit` | 退出 app 并停止 watcher |
 
-可用环境变量：`CODEX_CDP_PORT`（默认 `9333`）、`CODEX_APP`（可执行文件路径）、`CODEX_BYPASS_LOG`。
+可用环境变量：`CODEX_CDP_PORT`（默认 `9333`）、`CODEX_APP`（可执行文件路径）、`CODEX_BYPASS_LOG`、`CODEX_BYPASS_NO_UPDATE=1`、`CODEX_DISCOVERY_MS`（默认 `5000`）、`CODEX_INJECT_TIMEOUT_MS`（默认 `90000`）、`CODEX_RETRY_BASE_MS` / `CODEX_RETRY_MAX_MS`、`CODEX_BYPASS_FALLBACK_MS`（页面侧兜底，默认 `10000`）、`CODEX_PAGE_PATH`（默认 `/index.html`）。
 
 ## 原理
 
 1. 启动器在调试端口未打开时，带 `--remote-debugging-port` 启动 Codex。
 2. 启动器把 watcher 复制到 `~/.codex/codex-bypass/` 后在后台拉起，因此清空 npx 缓存不会影响正在运行的 watcher。
-3. watcher 通过 CDP 连接，附加到每个 `app://` 页面，改写 React Query 里 `rate-limit-status` 的缓存，让界面不再报告额度耗尽。同时替换该 query 的拉取函数并隐藏升级横幅。
-4. 页面重载和 app 重启都能覆盖：watcher 会重连，新文档脚本会在每次导航时重新打补丁。
+3. watcher 通过 CDP 连接，附加到主页面 `app://-/index.html`。每个页面会话有明确状态：`attached -> waiting -> patched`，超时则 `failed`。只有目标 query 存在并校验健康后才会标记 `patched`。
+4. 页面脚本在文档开始时就会自行武装。如果 React Query 数据还没准备好（例如首次交互后才拉取），它会在 query 出现时立即安装补丁，并通过 console 标记告知 watcher，watcher 不需要轮询页面状态。
+5. 重载和 app 重启都能覆盖：重载会在新文档上重新执行脚本，watcher 重连后会重新附加；页面晚于 watcher 出现时，有每 5 秒一次的目标发现兜底。
 
 运行状态在 `~/.codex/.codex-bypass-watch.pid` 和 `/tmp/codex-bypass-watch.log`。
 
 ## 更新
 
-每次运行都会先检查 GitHub 最新 release，把 `~/.codex/codex-bypass/` 里的运行时更新到最新，再执行命令。发现新版本时会停掉 watcher，并用新代码重新拉起。检查失败（离线、API 限流）时继续用当前版本。
+每次运行都会先检查 GitHub 最新 release，把 `~/.codex/codex-bypass/` 里的运行时更新到最新，再执行命令。更新会先下载到同目录的临时目录，校验 manifest、文件清单和语法，再原子切换；任何一步失败都会恢复旧运行时继续运行。更新过程有锁文件，避免并发。发现新版本时会停掉 watcher，并用新代码重新拉起。检查失败（离线、API 限流）时继续用当前版本。
 
 ```
 codex-bypass --version          # 查看当前运行时版本

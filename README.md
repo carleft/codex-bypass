@@ -50,7 +50,7 @@ Useful environment variables: `CODEX_CDP_PORT` (default `9333`), `CODEX_APP` (pa
 1. The launcher starts Codex with `--remote-debugging-port` when the port is not already open.
 2. It copies the watcher into `~/.codex/codex-bypass/` and starts it detached, so the npx cache can be cleared without breaking the running watcher.
 3. The watcher connects over CDP and attaches to the main `app://-/index.html` page. Each page session moves through explicit states: `attached -> waiting -> patched`, or `failed` after the timeout. A session is only reported `patched` after the target query exists and verifies healthy.
-4. The page script also arms itself at document start. If React Query data is not ready yet (for example it is only fetched after the first interaction), it installs the patch as soon as the query appears and reports that over a console marker, so the watcher does not need to poll page state.
+4. The page script also arms itself at document start. If React Query data is not ready yet (for example it is only fetched after the first interaction), it installs the patch as soon as the query appears and reports that over a console marker, so the watcher does not need to poll page state. The page-side retry uses the same `CODEX_INJECT_TIMEOUT_MS` budget as the watcher, so neither side runs longer than configured.
 5. Reloads and app restarts are covered: reloads re-run the payload on the new document, and the watcher reconnects and re-attaches after a restart. Target discovery runs every 5 seconds as a fallback for pages that appear after the watcher connected.
 
 Runtime state lives in `~/.codex/.codex-bypass-watch.pid` and `/tmp/codex-bypass-watch.log`.
@@ -151,7 +151,7 @@ codex-bypass
 1. 启动器在调试端口未打开时，带 `--remote-debugging-port` 启动 Codex。
 2. 启动器把 watcher 复制到 `~/.codex/codex-bypass/` 后在后台拉起，因此清空 npx 缓存不会影响正在运行的 watcher。
 3. watcher 通过 CDP 连接，附加到主页面 `app://-/index.html`。每个页面会话有明确状态：`attached -> waiting -> patched`，超时则 `failed`。只有目标 query 存在并校验健康后才会标记 `patched`。
-4. 页面脚本在文档开始时就会自行武装。如果 React Query 数据还没准备好（例如首次交互后才拉取），它会在 query 出现时立即安装补丁，并通过 console 标记告知 watcher，watcher 不需要轮询页面状态。
+4. 页面脚本在文档开始时就会自行武装。如果 React Query 数据还没准备好（例如首次交互后才拉取），它会在 query 出现时立即安装补丁，并通过 console 标记告知 watcher，watcher 不需要轮询页面状态。页面侧重试使用与 watcher 相同的 `CODEX_INJECT_TIMEOUT_MS` 预算，两边都不会超出配置时长。
 5. 重载和 app 重启都能覆盖：重载会在新文档上重新执行脚本，watcher 重连后会重新附加；页面晚于 watcher 出现时，有每 5 秒一次的目标发现兜底。
 
 运行状态在 `~/.codex/.codex-bypass-watch.pid` 和 `/tmp/codex-bypass-watch.log`。

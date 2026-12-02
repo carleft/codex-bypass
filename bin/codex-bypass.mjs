@@ -59,7 +59,7 @@ function acquireUpdateLock() {
       fs.closeSync(fd);
       return true;
     } catch (e) {
-      if (e.code !== 'EEXIST') return true;
+      if (e.code !== 'EEXIST') { note(`update lock unavailable: ${e.message}`); return false; }
       let owner = 0;
       try { owner = parseInt(fs.readFileSync(UPDLOCK, 'utf8').trim(), 10) || 0; } catch {}
       if (owner && owner !== process.pid && pidAlive(owner)) {
@@ -224,7 +224,7 @@ if (!NO_UPDATE) {
   const latest = await checkLatest();
   if (latest && cmp(latest.version, current) > 0) {
     if (!acquireUpdateLock()) {
-      process.stderr.write('· 另一个更新正在进行，跳过本次更新\n');
+      process.stderr.write('· 更新锁被占用或不可用，跳过本次更新\n');
     } else {
       try {
         const msg = current === '0.0.0'
